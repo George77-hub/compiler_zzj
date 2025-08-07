@@ -1,0 +1,12 @@
+#!/bin/bash
+
+i=0
+for lib in @THIRDPARTY_STATIC_LIBS_FILES_STR@
+do
+    @CMAKE_COMMAND@ -E make_directory @PROJECT_NAME@$i
+    @CMAKE_COMMAND@ -E chdir @PROJECT_NAME@$i @CMAKE_AR@ -x $lib
+    i=$((i+1))
+done
+
+@CMAKE_AR@ -rsP @CMAKE_BINARY_DIR@/lib/lib@PROJECT_NAME@_static.a @PROJECT_NAME@*/*.o
+@CMAKE_COMMAND@ -E rm -r @PROJECT_NAME@*

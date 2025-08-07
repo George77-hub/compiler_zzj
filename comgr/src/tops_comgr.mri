@@ -1,0 +1,4 @@
+create libtops_comgr_static.a
+addlib libtops_comgr_static.a
+save
+end

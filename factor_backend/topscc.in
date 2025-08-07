@@ -1,0 +1,204 @@
+#!/bin/bash
+set -e
+
+readlink_f() {
+	cd "$(dirname "$1")" >/dev/null
+	filename="$(basename "$1")"
+	if [ -h "$filename" ]; then
+		readlink_f "$(readlink "$filename")"
+	else
+		echo "$(pwd -P)/$filename"
+	fi
+}
+
+SELF=$(readlink_f "$0")
+SCRIPT_PATH=$(dirname "$SELF")
+
+VERSION_TWEAK="@CMAKE_PROJECT_VERSION_TWEAK@"
+if [ -z "$VERSION_TWEAK" ]; then
+	VERSION=v@CMAKE_PROJECT_VERSION_MAJOR@.@CMAKE_PROJECT_VERSION_MINOR@.@CMAKE_PROJECT_VERSION_PATCH@
+else
+	VERSION=v@CMAKE_PROJECT_VERSION_MAJOR@.@CMAKE_PROJECT_VERSION_MINOR@.@CMAKE_PROJECT_VERSION_PATCH@.@CMAKE_PROJECT_VERSION_TWEAK@
+fi
+
+ARGS="-Wno-unused-command-line-argument -Wno-cuda-compat"
+CPP_STD="c++11"
+XLANG="-Tops --include tops.h -fno-jump-tables"
+SYCL_TARGETS=""
+CLANG="clang++"
+TRIPLE="dtu-enflame-tops-"
+ARCH="gcu300"
+
+GENTYPE=""
+OUTPUT=""
+HELP=false
+DUMP_VERSION=false
+
+while [[ $# -gt 0 ]]; do
+	case $1 in
+	-h | --help)
+		ARGS+=" --help"
+		HELP=true
+		shift
+		;;
+	-V | --version)
+		ARGS+=" --version"
+		DUMP_VERSION=true
+		shift
+		;;
+	-fsycl)
+		CLANG="syclcc"
+		SYCL_TARGETS="--hipsycl-targets=topscc"
+		CPP_STD="c++17"
+		shift
+		;;
+	-ltops)
+		ARGS+=" -ltopsrt -ldl"
+		shift
+		;;
+	-lacore)
+	        ARGS+=" --tops-device-lib-path=$SCRIPT_PATH/../lib/acore/"
+		ARGS+=" --tops-device-lib=libacore.bc"
+		ARGS+=" -D__ACORE_OP__"
+		shift
+		;;
+	-o)
+		shift
+		OUTPUT=$1
+		ARGS+=" -o $OUTPUT"
+		shift
+		;;
+	-x)
+		shift
+		XLANG=" -x $1"
+		shift
+		;;
+	-arch)
+		shift
+		ARCH=$1
+		if [ "$1" == "agcu200" ]; then
+			ARGS+=" --cuda-gpu-arch=agcu200+gcu210 --cuda-gpu-arch=agcu200+gcu300"
+		elif [ "$1" == "agcu300" ]; then
+			ARGS+=" --cuda-gpu-arch=agcu300+gcu300 --cuda-gpu-arch=agcu300+gcu400"
+		elif [ "$1" == "agcu400" ]; then
+			ARGS+=" --cuda-gpu-arch=agcu400+gcu400 --cuda-gpu-arch=agcu400+gcu500"
+		else
+			ARGS+=" --cuda-gpu-arch=$ARCH"
+		fi
+		shift
+		;;
+	-dbc)
+		ARGS+=" --cuda-device-only -S -emit-llvm"
+		GENTYPE="bc"
+		shift
+		;;
+	-dllvm)
+		ARGS+=" --cuda-device-only -S -emit-llvm"
+		shift
+		;;
+	-dbin)
+		ARGS+=" --cuda-device-only"
+		GENTYPE="topsbin"
+		shift
+		;;
+	-host-only)
+		ARGS+=" --cuda-host-only"
+		shift
+		;;
+	-tops-struct-byval)
+		ARGS+=" --tops-struct-byval"
+		shift
+		;;
+	-dlink-path)
+		shift
+		ARGS+=" --tops-device-lib-path=$1"
+		shift
+		;;
+	-dlink)
+		shift
+		ARGS+=" --tops-device-lib=$1"
+		shift
+		;;
+	-rdc)
+		ARGS+=" -fgpu-rdc"
+		shift
+		;;
+	-notopslib)
+		ARGS+=" -nogpulib"
+		shift
+		;;
+	-O1)
+		echo "ERROR: -O1 is not supported yet"
+		exit -1
+		;;
+	-O2)
+		echo "ERROR: -O2 is not supported yet"
+		exit -1
+		;;
+	-O3)
+		ARGS+=" $1 -DNDEBUG"
+		shift
+		;;
+	-DTOPS_ENABLE_DTE_CHECK)
+		ARGS+=" $1 -ftops-link-debug-libs"
+		shift
+		;;
+	*)
+		ARGS+=" $1"
+		shift
+		;;
+	esac
+done
+
+if [ $DUMP_VERSION = true ]; then
+	echo "TOPSCC Version: ${VERSION}"
+	exit 0
+fi
+
+$SCRIPT_PATH/$CLANG \
+	$SYCL_TARGETS \
+	-I$SCRIPT_PATH/../include/tops_wrappers \
+	-I$SCRIPT_PATH/../include \
+	-std=$CPP_STD \
+	$XLANG \
+	$ARGS
+
+if [ $HELP = true ]; then
+	echo ""
+	echo "TOPSCC:"
+	echo "    -arch <NAME>         Specify GCU Arch"
+	echo "    -dbin                Generate device binary"
+	echo "    -dbc                 Generate device bitcode"
+	echo "    -dllvm               Generate device llvm ir"
+	echo "    -dlink-path <PATH>   Specify device link path"
+	echo "    -dlink <BC FILE>     Link device bitcode"
+	echo "    -rdc                 Generate relocatable object"
+	echo "    -notopslib           Do not link standard tops library"
+	exit 0
+fi
+
+if [ "$ARCH" = "gcu400" ]; then
+	TRIPLE="gcu-enflame-tops-"
+fi
+
+case $GENTYPE in
+topsbin)
+	if [ "$OUTPUT" = "" ]; then
+		echo "need to specify output file name for topsbin"
+		exit -1
+	fi
+	TMPFILE=$(mktemp)
+	$SCRIPT_PATH/clang-offload-bundler --targets=tops-$TRIPLE-$ARCH --inputs=$OUTPUT --outputs=$TMPFILE --type=o --unbundle
+	mv $TMPFILE $OUTPUT
+	;;
+bc)
+	if [ "$OUTPUT" = "" ]; then
+		echo "need to specify output file name for bitcode"
+		exit -1
+	fi
+	TMPFILE=$(mktemp)
+	$SCRIPT_PATH/llvm-as $OUTPUT -o $TMPFILE
+	mv $TMPFILE $OUTPUT
+	;;
+*) ;;
+esac

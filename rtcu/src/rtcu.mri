@@ -1,0 +1,4 @@
+create librtcu_static.a
+addlib librtcu_static.a
+save
+end
